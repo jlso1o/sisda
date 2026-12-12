@@ -2,7 +2,7 @@ import streamlit as st
 from supabase import create_client
 from datetime import date, timedelta, datetime
 from zoneinfo import ZoneInfo
-from report_scope import select_scope
+from report_scope import select_scope, local_day
 from uuid import uuid4
 from exports import word_report, pdf_report, SECTIONS, report_sections
 
@@ -89,17 +89,73 @@ def main():
     profile=profiles[0] if profiles else {}
     names={r['id']:r['nombre'] for r in ejes}; project_names={r['id']:r['nombre'] for r in projects}; link_names={r['id']:r['nombre'] for r in links}
     if page=='Inicio':
-        st.title('Seguimiento académico')
-        st.caption('Agenda de docencia, investigación, innovación y cooperación académica')
-        start=st.date_input('Desde',date.today()-timedelta(days=6)); end=st.date_input('Hasta',date.today())
+        st.title('Panel integral de seguimiento académico')
+        st.caption('SISDA v1.5 · Docencia, investigación, innovación y cooperación académica')
+        today=datetime.now(ZoneInfo('America/Mexico_City')).date()
+        period=st.selectbox('Periodo de seguimiento',['Semana actual','Mes actual','Año actual','Periodo personalizado'])
+        if period=='Semana actual': start,end=today-timedelta(days=today.weekday()),today
+        elif period=='Mes actual': start,end=today.replace(day=1),today
+        elif period=='Año actual': start,end=today.replace(month=1,day=1),today
+        else:
+            c=st.columns(2)
+            start=c[0].date_input('Desde',today-timedelta(days=6),key='dash_start')
+            end=c[1].date_input('Hasta',today,key='dash_end')
+        if start>end:
+            st.warning('La fecha inicial debe ser anterior o igual a la final.')
+            return
+        st.caption(f'Periodo: {start:%d/%m/%Y} – {end:%d/%m/%Y}')
         a=[r for r in acts if start.isoformat()<=r['fecha']<=end.isoformat()]
-        c=st.columns(4)
-        for col,label,value in zip(c,['Actividades','Concluidas','Horas registradas','Proyectos activos'],[len(a),sum(r['estatus']=='Concluido' for r in a),round(sum(float(r.get('horas') or 0) for r in a),2),sum(p['estatus']=='En proceso' for p in projects)]): col.metric(label,value)
-        import pandas as pd
+        pp,ll,ee=select_scope(a,projects,links,evidence,acts,start,end,'Registros del periodo')
+        st.subheader('Indicadores del periodo')
+        for col,label,value in zip(st.columns(4),['Actividades','Proyectos atendidos','Vinculaciones atendidas','Evidencias'],[len(a),len(pp),len(ll),len(ee)]):
+            col.metric(label,value)
+        st.caption('Incluye registros creados, actualizados o relacionados durante el periodo; las actividades se filtran por su fecha de realización.')
+        for col,label,value in zip(st.columns(3),['Actividades concluidas','Horas registradas','Ejes atendidos'],[sum(r.get('estatus')=='Concluido' for r in a),round(sum(float(r.get('horas') or 0) for r in a),2),len({r['eje_id'] for r in a})]):
+            col.metric(label,value)
+        st.divider()
+        st.subheader('Estado general de la agenda académica')
+        active_projects=[p for p in projects if p.get('estatus') in ('Pendiente','En proceso')]
+        active_links=[l for l in links if l.get('activo') is True]
+        for col,label,value in zip(st.columns(4),['Actividades acumuladas','Proyectos en seguimiento','Vinculaciones activas','Evidencias acumuladas'],[len(acts),len(active_projects),len(active_links),len(evidence)]):
+            col.metric(label,value)
+        st.caption('Estado actual de todos los registros, independiente del filtro temporal y de las asociaciones.')
+        left,right=st.columns(2)
+        with left:
+            st.markdown('**Proyectos académicos**')
+            if projects:
+                st.dataframe([{'Proyecto':p['nombre'],'Estatus':p.get('estatus') or 'Sin estatus','En el periodo':'Sí' if p['id'] in {x['id'] for x in pp} else 'No'} for p in projects],hide_index=True,use_container_width=True)
+            else: st.info('No hay proyectos registrados.')
+        with right:
+            st.markdown('**Vinculación y cooperación académica**')
+            if links:
+                st.dataframe([{'Vinculación':l['nombre'],'Ámbito':l.get('ambito') or '—','Estatus':'Activa' if l.get('activo') is True else 'Inactiva','En el periodo':'Sí' if l['id'] in {x['id'] for x in ll} else 'No'} for l in links],hide_index=True,use_container_width=True)
+            else: st.info('No hay vinculaciones registradas.')
+        st.divider()
+        st.subheader('Actividades por eje estratégico')
         if a:
+            import pandas as pd
             st.bar_chart(pd.Series([names.get(r['eje_id'],'Otro') for r in a]).value_counts())
-            st.dataframe([{'Fecha':r['fecha'],'Actividad':r['titulo'],'Estatus':r['estatus']} for r in a],hide_index=True,use_container_width=True)
+            with st.expander('Consultar actividades del periodo'):
+                st.dataframe([{'Fecha':r['fecha'],'Actividad':r['titulo'],'Estatus':r['estatus']} for r in sorted(a,key=lambda x:x['fecha'],reverse=True)],hide_index=True,use_container_width=True)
         else: st.info('No hay actividades en el periodo seleccionado.')
+        st.subheader('Productos y evidencias del periodo')
+        products=sorted({str(r.get('producto') or '').strip() for r in a}-{''})
+        if products: st.write('Productos registrados: '+ '; '.join(products))
+        if ee:
+            st.dataframe([{'Evidencia':r['titulo'],'Actividad':r.get('actividad_titulo',''),'Tipo':r.get('tipo') or '—','URL':r.get('url')} for r in ee],hide_index=True,use_container_width=True,column_config={'URL':st.column_config.LinkColumn('URL')})
+        elif not products: st.caption('Sin productos ni evidencias para el periodo.')
+        st.subheader('Movimientos recientes')
+        movements=[]
+        for module,records in [('Actividad',acts),('Proyecto',projects),('Vinculación',links),('Evidencia',evidence)]:
+            for r in records:
+                for field,label in [('creado_en','Nuevo registro'),('actualizado_en','Actualización')]:
+                    day=local_day(r.get(field))
+                    if day and start<=day<=end:
+                        movements.append((str(r[field]),{'Fecha':day.isoformat(),'Módulo':module,'Registro':r.get('titulo') or r.get('nombre') or '—','Movimiento':label}))
+        if movements:
+            st.dataframe([m[1] for m in sorted(movements,key=lambda m:m[0],reverse=True)[:15]],hide_index=True,use_container_width=True)
+        else: st.caption('Sin movimientos fechados en el periodo.')
+        st.caption('Los movimientos reflejan la creación y última actualización conocidas, no un historial completo de cambios.')
     elif page=='Actividades':
         st.title('Registro de actividades')
         selected=choose('Editar actividad existente',acts,key='act_edit'); r=next((x for x in acts if x['id']==selected),{})
