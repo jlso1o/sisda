@@ -1,0 +1,164 @@
+import streamlit as st
+from supabase import create_client
+from datetime import date, timedelta
+from uuid import uuid4
+from exports import word_report, pdf_report
+
+st.set_page_config(page_title='SISDA | Seguimiento académico', page_icon='📘', layout='wide')
+
+def client():
+    if 'db' not in st.session_state:
+        st.session_state.db = create_client(st.secrets['supabase']['url'], st.secrets['supabase']['key'])
+    return st.session_state.db
+
+def rows(table):
+    # Paginate to avoid the default API row limit.
+    out=[]
+    for offset in range(0, 100000, 500):
+        batch=db.table(table).select('*').order('id').range(offset,offset+499).execute().data
+        out.extend(batch)
+        if len(batch)<500: return out
+    raise RuntimeError('Se alcanzó el límite de consulta; acote el periodo.')
+
+def choose(label, records, optional=True, key=None):
+    ids={r['id']:r.get('nombre',r.get('titulo','')) for r in records}
+    return st.selectbox(label, ([None] if optional else [])+list(ids), format_func=lambda x: ids.get(x,'Sin asociación'), key=key)
+
+def save(table, payload, record=None):
+    if record: db.table(table).update(payload).eq('id',record['id']).execute()
+    else: db.table(table).insert(payload).execute()
+    st.session_state.notice='Registro guardado.'
+    st.rerun()
+
+try: db=client()
+except Exception:
+    st.error('Configure [supabase] url y key en Secrets de Streamlit.'); st.stop()
+
+if 'uid' not in st.session_state:
+    st.title('SISDA')
+    st.caption('Sistema Integral de Seguimiento y Desarrollo Académico')
+    with st.form('login'):
+        email=st.text_input('Correo electrónico')
+        password=st.text_input('Contraseña',type='password')
+        if st.form_submit_button('Ingresar'):
+            try:
+                response=db.auth.sign_in_with_password({'email':email,'password':password})
+                st.session_state.uid=response.user.id
+                st.rerun()
+            except Exception: st.error('No se pudo iniciar sesión. Verifique sus credenciales y la conexión.')
+    st.stop()
+
+with st.sidebar:
+    st.title('SISDA')
+    st.caption('Seguimiento y desarrollo académico')
+    page=st.radio('Módulos',['Inicio','Actividades','Proyectos','Vinculación','Evidencias','Reportes','Configuración'])
+    if st.button('Cerrar sesión'):
+        try: db.auth.sign_out()
+        finally:
+            st.session_state.clear(); st.rerun()
+
+if 'notice' in st.session_state: st.success(st.session_state.pop('notice'))
+
+def main():
+    ejes=rows('ejes_estrategicos'); lineas=rows('lineas_trabajo'); acts=rows('actividades')
+    projects=rows('proyectos'); links=rows('vinculaciones'); evidence=rows('evidencias'); profiles=rows('perfiles')
+    profile=profiles[0] if profiles else {}
+    names={r['id']:r['nombre'] for r in ejes}; project_names={r['id']:r['nombre'] for r in projects}; link_names={r['id']:r['nombre'] for r in links}
+    if page=='Inicio':
+        st.title('Seguimiento académico')
+        st.caption('Agenda de docencia, investigación, innovación y cooperación académica')
+        start=st.date_input('Desde',date.today()-timedelta(days=6)); end=st.date_input('Hasta',date.today())
+        a=[r for r in acts if start.isoformat()<=r['fecha']<=end.isoformat()]
+        c=st.columns(4)
+        for col,label,value in zip(c,['Actividades','Concluidas','Horas registradas','Proyectos activos'],[len(a),sum(r['estatus']=='Concluido' for r in a),round(sum(float(r.get('horas') or 0) for r in a),2),sum(p['estatus']=='En proceso' for p in projects)]): col.metric(label,value)
+        import pandas as pd
+        if a:
+            st.bar_chart(pd.Series([names.get(r['eje_id'],'Otro') for r in a]).value_counts())
+            st.dataframe([{'Fecha':r['fecha'],'Actividad':r['titulo'],'Estatus':r['estatus']} for r in a],hide_index=True,use_container_width=True)
+        else: st.info('No hay actividades en el periodo seleccionado.')
+    elif page=='Actividades':
+        st.title('Registro de actividades')
+        selected=choose('Editar actividad existente',acts,key='act_edit'); r=next((x for x in acts if x['id']==selected),{})
+        def val(k): return r.get(k) or ''
+        # Widgets are keyed by selected record, so switching resets defaults.
+        key=str(selected)
+        ids=[x['id'] for x in ejes]
+        eje=st.selectbox('Eje estratégico',ids,index=ids.index(r['eje_id']) if r.get('eje_id') in ids else 0,format_func=lambda x:names[x],key='eje'+key)
+        ls=[x for x in lineas if x['eje_id']==eje]; lids=[None]+[x['id'] for x in ls]
+        with st.form('actividad'+key):
+            linea=st.selectbox('Línea de trabajo',lids,index=lids.index(r.get('linea_id')) if r.get('linea_id') in lids else 0,format_func=lambda x:next((l['nombre'] for l in ls if l['id']==x),'Sin asociación'))
+            f=st.date_input('Fecha',date.fromisoformat(r['fecha']) if r else date.today())
+            title=st.text_input('Título',val('titulo')); desc=st.text_area('Actividad realizada',val('descripcion'))
+            def assoc(label, records, field):
+                opts=[None]+[x['id'] for x in records]; lookup={x['id']:x['nombre'] for x in records}
+                return st.selectbox(label,opts,index=opts.index(r.get(field)) if r.get(field) in opts else 0,format_func=lambda x:lookup.get(x,'Sin asociación'))
+            project=assoc('Proyecto o programa',projects,'proyecto_id'); link=assoc('Vinculación académica (opcional)',links,'vinculacion_id')
+            goal=st.text_area('Objetivo',val('objetivo')); contribution=st.text_area('Contribución académica',val('contribucion')); result=st.text_area('Resultados',val('resultados')); product=st.text_input('Producto',val('producto'))
+            hours=st.number_input('Horas (opcional)',min_value=0.0,max_value=9999.99,value=float(r['horas']) if r.get('horas') is not None else None,step=0.5)
+            progress=st.number_input('Avance porcentual (opcional)',min_value=0,max_value=100,value=r.get('avance'),step=5)
+            statuses=['Pendiente','En proceso','Concluido','Suspendido']; status=st.selectbox('Estatus',statuses,index=statuses.index(r.get('estatus','En proceso')))
+            notes=st.text_area('Observaciones',val('observaciones'))
+            if st.form_submit_button('Guardar actividad'):
+                if not title.strip() or not desc.strip(): st.warning('Complete título y descripción.')
+                else: save('actividades',dict(fecha=f.isoformat(),eje_id=eje,linea_id=linea,proyecto_id=project,vinculacion_id=link,titulo=title,descripcion=desc,objetivo=goal,contribucion=contribution,resultados=result,producto=product,horas=hours,avance=progress,estatus=status,observaciones=notes),r)
+        if acts: st.dataframe([{'Fecha':a['fecha'],'Actividad':a['titulo'],'Eje':names.get(a['eje_id']),'Estatus':a['estatus']} for a in sorted(acts,key=lambda x:x['fecha'],reverse=True)],hide_index=True,use_container_width=True)
+    elif page in ['Proyectos','Vinculación']:
+        st.title(page); table='proyectos' if page=='Proyectos' else 'vinculaciones'; records=projects if table=='proyectos' else links
+        selected=choose('Editar registro',records,key=table); r=next((x for x in records if x['id']==selected),{})
+        with st.form(table+str(selected)):
+            payload={'nombre':st.text_input('Nombre',r.get('nombre') or ''),'descripcion':st.text_area('Descripción',r.get('descripcion') or '')}
+            if table=='proyectos':
+                payload['objetivo']=st.text_area('Objetivo',r.get('objetivo') or '')
+                opts=['Pendiente','En proceso','Concluido','Suspendido']; payload['estatus']=st.selectbox('Estatus',opts,index=opts.index(r['estatus']) if r.get('estatus') in opts else 1)
+            else:
+                for field,label in [('siglas','Siglas'),('tipo','Tipo de organización o red'),('ambito','Ámbito')]: payload[field]=st.text_input(label,r.get(field) or '')
+            if st.form_submit_button('Guardar'):
+                if payload['nombre'].strip(): save(table,payload,r)
+                else: st.warning('Ingrese un nombre.')
+        if records: st.dataframe([{'Nombre':x['nombre'],'Descripción':x.get('descripcion')} for x in records],hide_index=True)
+    elif page=='Evidencias':
+        st.title('Evidencias documentales')
+        if not acts: st.info('Registre primero una actividad.'); return
+        with st.form('ev'):
+            a=choose('Actividad',acts,False); title=st.text_input('Título'); kind=st.text_input('Tipo de evidencia'); url=st.text_input('Enlace (URL)'); desc=st.text_area('Descripción')
+            if st.form_submit_button('Guardar evidencia'):
+                if not title.strip() or (url and not url.startswith(('https://','http://'))): st.warning('Ingrese título y un enlace HTTP(S) válido si corresponde.')
+                else: save('evidencias',dict(actividad_id=a,titulo=title,tipo=kind,url=url,descripcion=desc))
+        if evidence: st.dataframe([{'Evidencia':x['titulo'],'URL':x.get('url')} for x in evidence],hide_index=True,column_config={'URL':st.column_config.LinkColumn('URL')})
+    elif page=='Reportes':
+        st.title('Informes de actividades académicas')
+        c=st.columns(2); start=c[0].date_input('Fecha inicial',date.today()-timedelta(days=6)); end=c[1].date_input('Fecha final',date.today())
+        kind=st.radio('Tipo de informe',['Ejecutivo','Detallado'],horizontal=True)
+        if start>end: st.warning('Revise el periodo.'); return
+        chosen=[dict(r,eje=names.get(r['eje_id'],''),proyecto=project_names.get(r.get('proyecto_id'),''),vinculacion=link_names.get(r.get('vinculacion_id'),''),evidencias=[x for x in evidence if x['actividad_id']==r['id']]) for r in acts if start.isoformat()<=r['fecha']<=end.isoformat()]
+        chosen.sort(key=lambda r:(r['eje'],r['fecha']))
+        st.caption(f'{len(chosen)} actividades en el periodo')
+        if chosen: st.dataframe([{'Eje':r['eje'],'Actividad':r['titulo'],'Resultado':r.get('resultados'),'Contribución':r.get('contribucion')} for r in chosen],hide_index=True,use_container_width=True)
+        else: st.info('No existen registros para este periodo.')
+        if not profile.get('nombre'): st.warning('Complete su nombre en Configuración antes de generar un informe.'); return
+        if st.button('Generar y guardar informe',disabled=not chosen):
+            folio=f'SISDA-{end.year}-{uuid4().hex[:10].upper()}'
+            data=dict(folio=folio,nombre=profile['nombre'],area=profile.get('area_academica') or '',inicio=start.isoformat(),fin=end.isoformat(),tipo=kind,actividades=chosen)
+            # Generate both outputs before saving snapshot.
+            word_report(data); pdf_report(data)
+            db.table('reportes').insert(dict(folio=folio,titulo='Informe de actividades académicas',fecha_inicio=start.isoformat(),fecha_fin=end.isoformat(),tipo_reporte=kind,formato='Word/PDF',contenido=data)).execute()
+            st.session_state.notice='Informe generado y guardado.'; st.rerun()
+        history=rows('reportes')
+        st.subheader('Histórico de informes')
+        if history:
+            idx=st.selectbox('Informe guardado',list(range(len(history))),format_func=lambda i:history[i]['folio']+' · '+history[i]['fecha_inicio']+' a '+history[i]['fecha_fin'])
+            data=history[idx]['contenido']
+            if data:
+                c=st.columns(2); c[0].download_button('Descargar Word',word_report(data),data['folio']+'.docx',mime='application/vnd.openxmlformats-officedocument.wordprocessingml.document'); c[1].download_button('Descargar PDF',pdf_report(data),data['folio']+'.pdf',mime='application/pdf')
+    else:
+        st.title('Configuración del perfil académico')
+        with st.form('profile'):
+            name=st.text_input('Nombre y grado',profile.get('nombre') or ''); area=st.text_input('Área o unidad académica (opcional)',profile.get('area_academica') or ''); desc=st.text_area('Descripción de la agenda académica',profile.get('descripcion') or '')
+            if st.form_submit_button('Guardar perfil'):
+                if name.strip():
+                    db.table('perfiles').upsert(dict(id=st.session_state.uid,nombre=name,area_academica=area,descripcion=desc)).execute(); st.session_state.notice='Perfil guardado.'; st.rerun()
+                else: st.warning('Ingrese su nombre.')
+
+try: main()
+except Exception as exc:
+    st.error('No se pudo completar la operación. Verifique la conexión, los permisos y las tablas de Supabase.'); st.caption('Tipo de error: '+type(exc).__name__)
