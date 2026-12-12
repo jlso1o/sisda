@@ -76,12 +76,12 @@ def report_sections(data):
     pr=[]; lr=[]; er=[]; seen=set()
     for project in projects:
         related_acts=associated(project,'proyecto')
-        if not related_acts: continue
-        pr.append([project.get('nombre') or '—',project.get('objetivo') or 'No registrado',results(related_acts)])
+        detail='\n'.join(filter(None,[project.get('motivo_inclusion'), 'Estatus: '+project['estatus'] if project.get('estatus') else '', project.get('descripcion'), results(related_acts)]))
+        pr.append([project.get('nombre') or '—',project.get('objetivo') or 'No registrado',detail or 'Sin avance documentado'])
     for link in links:
         related_acts=associated(link,'vinculacion')
-        if not related_acts: continue
-        lr.append([link.get('nombre') or '—',link.get('ambito') or link.get('tipo') or 'No registrado','\n'.join(f"{r.get('titulo','Actividad')}: {r.get('contribucion') or r.get('resultados') or 'Sin contribución registrada'}" for r in related_acts)])
+        detail='\n'.join(filter(None,[link.get('motivo_inclusion'),link.get('descripcion'), '\n'.join(f"{r.get('titulo','Actividad')}: {r.get('contribucion') or r.get('resultados') or 'Sin contribución registrada'}" for r in related_acts)]))
+        lr.append([link.get('nombre') or '—',link.get('ambito') or link.get('tipo') or 'No registrado',detail or 'Sin contribución documentada'])
     products=set(); evidence_count=0
     for r in acts:
         product=txt(r.get('producto')).strip()
@@ -92,18 +92,24 @@ def report_sections(data):
             if key in seen: continue
             seen.add(key); evidence_count+=1
             er.append([r.get('titulo') or '—',e.get('titulo') or 'Evidencia','\n'.join(filter(None,[e.get('tipo'),e.get('descripcion'),e.get('url')])) or 'Evidencia registrada'])
+    for e in data.get('evidencias') or []:
+        key=e.get('id') or (e.get('actividad_id'),e.get('titulo'),e.get('url'))
+        if key in seen: continue
+        seen.add(key); evidence_count+=1
+        er.append([e.get('actividad_titulo') or 'Actividad',e.get('titulo') or 'Evidencia','\n'.join(filter(None,[e.get('motivo_inclusion'),e.get('tipo'),e.get('descripcion'),e.get('url')]))])
     axes={r.get('eje') for r in acts if r.get('eje')}
     metrics=[(len(acts),'Actividades'),(len(axes),'Ejes atendidos'),(len(pr),'Proyectos atendidos'),(len(lr),'Vinculaciones'),(len(products),'Productos distintos'),(evidence_count,'Evidencias')]
-    summary+=f' Proyectos atendidos: {len(pr)}; vinculaciones asociadas: {len(lr)}; evidencias: {evidence_count}.'
+    summary+=f' Proyectos atendidos: {len(pr)}; vinculaciones incluidas: {len(lr)}; evidencias: {evidence_count}.'
     blocks={
       'sintesis':{'text':[summary]},
       'actividades':{'headers':['Eje estratégico','Actividad desarrollada','Resultados y contribuciones'],'rows':activity_rows},
-      'proyectos':{'headers':['Proyecto','Objetivo registrado','Resultados del periodo'],'rows':pr},
-      'vinculaciones':{'headers':['Vinculación','Ámbito / tipo','Contribución del periodo'],'rows':lr},
+      'proyectos':{'headers':['Proyecto','Objetivo registrado','Seguimiento y resultados registrados'],'rows':pr},
+      'vinculaciones':{'headers':['Vinculación','Ámbito / tipo','Seguimiento y contribuciones registradas'],'rows':lr},
       'evidencias':{'headers':['Actividad','Producto o evidencia','Detalle / enlace'],'rows':er},
       'indicadores':{'metrics':metrics},
       'seguimiento':{'text':follow or ['No se registraron actividades pendientes, suspendidas o en proceso.']}
     }
+    if data.get('alcance'): blocks['sintesis']['text'].append('Alcance: '+data['alcance']+'. Los estados corresponden a los datos disponibles al generar el informe.')
     selected=data.get('apartados',list(SECTIONS))
     return [dict(blocks[k],key=k,title=SECTIONS[k]) for k in SECTIONS if k in selected]
 
@@ -125,7 +131,7 @@ def word_report(data):
         if 'text' in block:
             for text in block['text']: d.add_paragraph(text)
         elif 'rows' in block:
-            if not block['rows']: d.add_paragraph('Sin registros asociados en el periodo.'); continue
+            if not block['rows']: d.add_paragraph('Sin registros para el alcance seleccionado.'); continue
             widths=[1.7,2.25,3.15]; t=d.add_table(rows=1,cols=3); t.autofit=False
             for c,w in zip(t.columns,widths): c.width=Inches(w)
             t.rows[0]._tr.get_or_add_trPr().append(OxmlElement('w:tblHeader'))
@@ -157,7 +163,7 @@ def pdf_report(data):
         story.append(p(f"{i:02d}. {block['title']}",heading))
         if 'text' in block: story.extend(p(x) for x in block['text'])
         elif 'rows' in block:
-            if not block['rows']: story.append(p('Sin registros asociados en el periodo.')); continue
+            if not block['rows']: story.append(p('Sin registros para el alcance seleccionado.')); continue
             t=Table([[p(x,head) for x in block['headers']]]+[[p(x,small) for x in row] for row in block['rows']],colWidths=[122,162,216],repeatRows=1,splitByRow=1,splitInRow=1)
             t.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,0),HexColor('#'+BLUE)),('ROWBACKGROUNDS',(0,1),(-1,-1),[HexColor('#'+PALE),white]),('VALIGN',(0,0),(-1,-1),'TOP'),('TOPPADDING',(0,0),(-1,-1),7),('BOTTOMPADDING',(0,0),(-1,-1),7),('LINEBELOW',(0,0),(-1,-1),.35,HexColor('#'+LINE))])); story.append(t)
         else:

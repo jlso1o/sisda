@@ -1,0 +1,7 @@
+SISDA v1.4
+1. Ejecute actualizacion_v14.sql en SQL Editor de Supabase (una vez; no borra registros).
+2. Suba app.py, exports.py y report_scope.py a la raíz del repositorio GitHub, en un solo commit.
+3. Reinicie Streamlit y pruebe edición, reportes y eliminación con un registro de prueba.
+4. Para vinculaciones antiguas sin fecha, use Seguimiento integral (si están activas) o Histórico acumulado, o edite la fecha real de registro.
+Los estados y descripciones son actuales, no una reconstrucción histórica. Se conserva el último momento de actualización, no un historial completo de cambios.
+Validación local: sintaxis Python y generación Word/PDF con registros sin asociación; no se verificó la conexión real ni se ejecutó la migración en Supabase.
