@@ -2,7 +2,7 @@ import streamlit as st
 from supabase import create_client
 from datetime import date, timedelta
 from uuid import uuid4
-from exports import word_report, pdf_report
+from exports import word_report, pdf_report, SECTIONS, report_sections
 
 st.set_page_config(page_title='SISDA | Seguimiento académico', page_icon='📘', layout='wide')
 
@@ -127,27 +127,40 @@ def main():
         if evidence: st.dataframe([{'Evidencia':x['titulo'],'URL':x.get('url')} for x in evidence],hide_index=True,column_config={'URL':st.column_config.LinkColumn('URL')})
     elif page=='Reportes':
         st.title('Informes de actividades académicas')
-        st.caption('SISDA v1.2 · Generación bajo demanda e histórico opcional')
+        st.caption('SISDA v1.3 · Informe integral e histórico opcional')
         c=st.columns(2); start=c[0].date_input('Fecha inicial',date.today()-timedelta(days=6)); end=c[1].date_input('Fecha final',date.today())
         kind=st.radio('Tipo de informe',['Ejecutivo','Detallado'],horizontal=True)
+        sections=st.multiselect('Apartados del informe', list(SECTIONS), default=list(SECTIONS), format_func=lambda x: SECTIONS[x])
         valid=start<=end
         chosen=[dict(r,eje=names.get(r['eje_id'],''),proyecto=project_names.get(r.get('proyecto_id'),''),vinculacion=link_names.get(r.get('vinculacion_id'),''),evidencias=[x for x in evidence if x['actividad_id']==r['id']]) for r in acts if start.isoformat()<=r['fecha']<=end.isoformat()] if valid else []
         chosen.sort(key=lambda r:(r['eje'],r['fecha']))
+        project_ids={r.get('proyecto_id') for r in chosen}
+        link_ids={r.get('vinculacion_id') for r in chosen}
+        period_projects=[p for p in projects if p['id'] in project_ids]
+        period_links=[l for l in links if l['id'] in link_ids]
+        st.caption('Proyectos y vinculaciones se incluyen únicamente si están asociados a actividades del periodo. Las evidencias corresponden a esas actividades.')
+        preview=dict(actividades=chosen,proyectos=period_projects,vinculaciones=period_links,apartados=sections,tipo=kind)
+        blocks=report_sections(preview)
+        for block in blocks:
+            if block['key'] in ('proyectos','vinculaciones','evidencias'):
+                with st.expander(block['title']):
+                    if block['rows']: st.dataframe([dict(zip(block['headers'],r)) for r in block['rows']],hide_index=True,use_container_width=True)
+                    else: st.caption('Sin registros asociados.')
         if not valid: st.warning('Revise el periodo.')
         st.caption(f'{len(chosen)} actividades en el periodo')
         if chosen: st.dataframe([{'Eje':r['eje'],'Actividad':r['titulo'],'Resultado':r.get('resultados'),'Contribución':r.get('contribucion')} for r in chosen],hide_index=True,use_container_width=True)
         elif valid: st.info('No existen registros para este periodo.')
         if not profile.get('nombre'): st.warning('Complete su nombre en Configuración antes de generar un informe.')
-        if st.button('Generar informe',disabled=not chosen or not profile.get('nombre')):
+        if st.button('Generar informe',disabled=not chosen or not profile.get('nombre') or not sections):
             folio=f'SISDA-{end.year}-{uuid4().hex[:10].upper()}'
-            data=dict(folio=folio,nombre=profile['nombre'],area=profile.get('area_academica') or '',inicio=start.isoformat(),fin=end.isoformat(),tipo=kind,actividades=chosen)
+            data=dict(folio=folio,nombre=profile['nombre'],area=profile.get('area_academica') or '',inicio=start.isoformat(),fin=end.isoformat(),tipo=kind,actividades=chosen,proyectos=period_projects,vinculaciones=period_links,apartados=sections,version=3)
             st.session_state.report_draft=dict(data=data,word=word_report(data),pdf=pdf_report(data),saved=False)
         draft=st.session_state.get('report_draft')
         if draft:
             data=draft['data']
             st.markdown('**Informe generado**')
             st.caption(f"{data['folio']} · {data['inicio']} a {data['fin']} · {data['tipo']}")
-            if (data['inicio'],data['fin'],data['tipo'])!=(start.isoformat(),end.isoformat(),kind):
+            if (data['inicio'],data['fin'],data['tipo'],data.get('apartados'))!=(start.isoformat(),end.isoformat(),kind,sections):
                 st.warning('El informe generado corresponde a una selección anterior. Genere otro para actualizarlo.')
             c=st.columns(2)
             c[0].download_button('Descargar Word',draft['word'],data['folio']+'.docx',mime='application/vnd.openxmlformats-officedocument.wordprocessingml.document',key='draft_word')
@@ -156,7 +169,7 @@ def main():
             else:
                 st.caption('Este informe permanece temporalmente en la sesión; no ocupa espacio permanente en Supabase.')
                 if st.button('Guardar en el histórico (opcional)'):
-                    db.table('reportes').insert(dict(folio=data['folio'],titulo='Informe de actividades académicas',fecha_inicio=data['inicio'],fecha_fin=data['fin'],tipo_reporte=data['tipo'],formato='Word/PDF',contenido=data)).execute()
+                    db.table('reportes').insert(dict(folio=data['folio'],titulo='Informe integral de actividades académicas',fecha_inicio=data['inicio'],fecha_fin=data['fin'],tipo_reporte=data['tipo'],formato='Word/PDF',contenido=data)).execute()
                     draft['saved']=True
                     st.rerun()
             if st.button('Descartar informe temporal'):

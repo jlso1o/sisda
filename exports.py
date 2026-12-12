@@ -54,8 +54,60 @@ def run(p,t,bold=False,size=None,color=None):
     if color: r.font.color.rgb=RGBColor.from_string(color)
     return r
 
+SECTIONS = {
+    'sintesis':'Síntesis ejecutiva', 'actividades':'Actividades y contribuciones',
+    'proyectos':'Seguimiento de proyectos', 'vinculaciones':'Vinculación y cooperación académica',
+    'evidencias':'Productos y evidencias', 'indicadores':'Indicadores del periodo',
+    'seguimiento':'Continuidad y seguimiento'
+}
+
+def report_sections(data):
+    acts=data.get('actividades') or []
+    summary, activity_rows, _, follow=content(dict(data,actividades=acts))
+    # Historic snapshots may contain names but not full project/link records.
+    def related(key,field):
+        if key in data: return data[key] or []
+        return [{'nombre':name} for name in sorted({r[field] for r in acts if r.get(field)})]
+    projects=related('proyectos','proyecto'); links=related('vinculaciones','vinculacion')
+    def associated(record, field):
+        return [r for r in acts if (r.get(field+'_id')==record['id'] if record.get('id') else r.get(field)==record.get('nombre'))]
+    def results(records):
+        return '\n'.join(f"{r.get('titulo','Actividad')}: {r.get('resultados') or 'Sin resultado registrado'}" for r in records)
+    pr=[]; lr=[]; er=[]; seen=set()
+    for project in projects:
+        related_acts=associated(project,'proyecto')
+        if not related_acts: continue
+        pr.append([project.get('nombre') or '—',project.get('objetivo') or 'No registrado',results(related_acts)])
+    for link in links:
+        related_acts=associated(link,'vinculacion')
+        if not related_acts: continue
+        lr.append([link.get('nombre') or '—',link.get('ambito') or link.get('tipo') or 'No registrado','\n'.join(f"{r.get('titulo','Actividad')}: {r.get('contribucion') or r.get('resultados') or 'Sin contribución registrada'}" for r in related_acts)])
+    products=set(); evidence_count=0
+    for r in acts:
+        product=txt(r.get('producto')).strip()
+        if product:
+            products.add(product.casefold()); er.append([r.get('titulo') or '—',product,'Producto registrado'])
+        for e in r.get('evidencias') or []:
+            key=e.get('id') or (r.get('id'),e.get('titulo'),e.get('url'))
+            if key in seen: continue
+            seen.add(key); evidence_count+=1
+            er.append([r.get('titulo') or '—',e.get('titulo') or 'Evidencia','\n'.join(filter(None,[e.get('tipo'),e.get('descripcion'),e.get('url')])) or 'Evidencia registrada'])
+    axes={r.get('eje') for r in acts if r.get('eje')}
+    metrics=[(len(acts),'Actividades'),(len(axes),'Ejes atendidos'),(len(pr),'Proyectos atendidos'),(len(lr),'Vinculaciones'),(len(products),'Productos distintos'),(evidence_count,'Evidencias')]
+    summary+=f' Proyectos atendidos: {len(pr)}; vinculaciones asociadas: {len(lr)}; evidencias: {evidence_count}.'
+    blocks={
+      'sintesis':{'text':[summary]},
+      'actividades':{'headers':['Eje estratégico','Actividad desarrollada','Resultados y contribuciones'],'rows':activity_rows},
+      'proyectos':{'headers':['Proyecto','Objetivo registrado','Resultados del periodo'],'rows':pr},
+      'vinculaciones':{'headers':['Vinculación','Ámbito / tipo','Contribución del periodo'],'rows':lr},
+      'evidencias':{'headers':['Actividad','Producto o evidencia','Detalle / enlace'],'rows':er},
+      'indicadores':{'metrics':metrics},
+      'seguimiento':{'text':follow or ['No se registraron actividades pendientes, suspendidas o en proceso.']}
+    }
+    selected=data.get('apartados',list(SECTIONS))
+    return [dict(blocks[k],key=k,title=SECTIONS[k]) for k in SECTIONS if k in selected]
+
 def word_report(data):
-    summary,rows,metrics,follow=content(data)
     d=Document(); sec=d.sections[0]; sec.page_width=Inches(8.5); sec.page_height=Inches(11)
     sec.top_margin=Inches(.7); sec.bottom_margin=Inches(.65); sec.left_margin=sec.right_margin=Inches(.7)
     sec.header_distance=Inches(.28); sec.footer_distance=Inches(.28)
@@ -64,44 +116,53 @@ def word_report(data):
     n=d.styles['Normal']; n.font.size=Pt(10); n.paragraph_format.space_after=Pt(5); n.paragraph_format.line_spacing=1.12
     h=d.styles['Heading 1']; h.font.size=Pt(12); h.paragraph_format.space_before=Pt(12); h.paragraph_format.space_after=Pt(5)
     p=sec.header.paragraphs[0]; run(p,'SISDA',True,13,BLUE); run(p,'  |  Sistema Integral de Seguimiento y Desarrollo Académico',False,8,GRAY); border(p)
-    p=d.add_paragraph(); run(p,title(data),True,23,BLUE)
+    p=d.add_paragraph(); run(p,'Informe integral de actividades académicas',True,22,BLUE)
     d.add_paragraph(f"Periodo: {fecha(data['inicio'])} al {fecha(data['fin'])}")
     p=d.add_paragraph(); run(p,'Responsable: ',True); run(p,data['nombre']); run(p,'\nFolio: ',True); run(p,data['folio'])
     if data.get('area'): d.add_paragraph(data['area'])
-    d.add_heading('01. Síntesis ejecutiva',1); d.add_paragraph(summary)
-    d.add_heading('02. Actividades y resultados',1)
-    t=d.add_table(rows=1,cols=3); t.autofit=False
-    for c,w in zip(t.columns,[1.55,2.77,2.78]): c.width=Inches(w)
-    header=t.rows[0]; header._tr.get_or_add_trPr().append(OxmlElement('w:tblHeader'))
-    for c,w,v in zip(header.cells,[1.55,2.77,2.78],['Eje estratégico','Actividad desarrollada','Resultados y contribuciones']):
-        c.width=Inches(w); shade(c,BLUE); run(c.paragraphs[0],v,True,9,'FFFFFF')
-    for i,row in enumerate(rows or [['—','Sin actividades registradas','—']]):
-        for j,(c,w,v) in enumerate(zip(t.add_row().cells,[1.55,2.77,2.78],row)):
-            c.width=Inches(w); shade(c,PALE if i%2==0 else 'FFFFFF'); p=c.paragraphs[0]; p.paragraph_format.space_before=Pt(4); p.paragraph_format.space_after=Pt(4); run(p,v,j==0,9,GRAY)
-    d.add_heading('03. Indicadores del periodo',1)
-    t=d.add_table(rows=1,cols=3)
-    for c,(v,label) in zip(t.rows[0].cells,metrics):
-        shade(c,PALE); p=c.paragraphs[0]; p.alignment=WD_ALIGN_PARAGRAPH.CENTER; run(p,v,True,21,BLUE); p=c.add_paragraph(label); p.alignment=WD_ALIGN_PARAGRAPH.CENTER
-    d.add_heading('04. Continuidad y seguimiento',1)
-    for item in follow or ['No se registraron actividades pendientes, suspendidas o en proceso.']: d.add_paragraph(item)
+    for i,block in enumerate(report_sections(data),1):
+        d.add_heading(f"{i:02d}. {block['title']}",1)
+        if 'text' in block:
+            for text in block['text']: d.add_paragraph(text)
+        elif 'rows' in block:
+            if not block['rows']: d.add_paragraph('Sin registros asociados en el periodo.'); continue
+            widths=[1.7,2.25,3.15]; t=d.add_table(rows=1,cols=3); t.autofit=False
+            for c,w in zip(t.columns,widths): c.width=Inches(w)
+            t.rows[0]._tr.get_or_add_trPr().append(OxmlElement('w:tblHeader'))
+            for c,w,v in zip(t.rows[0].cells,widths,block['headers']):
+                c.width=Inches(w); shade(c,BLUE); run(c.paragraphs[0],v,True,9,'FFFFFF')
+            for j,row in enumerate(block['rows']):
+                for k,(c,w,v) in enumerate(zip(t.add_row().cells,widths,row)):
+                    c.width=Inches(w); shade(c,PALE if j%2==0 else 'FFFFFF'); p=c.paragraphs[0]; p.paragraph_format.space_before=Pt(4); p.paragraph_format.space_after=Pt(4); run(p,v,k==0,9,GRAY)
+        else:
+            t=d.add_table(rows=2,cols=3)
+            for c,(v,label) in zip([c for row in t.rows for c in row.cells],block['metrics']):
+                shade(c,PALE); p=c.paragraphs[0]; p.alignment=WD_ALIGN_PARAGRAPH.CENTER; run(p,v,True,20,BLUE); p=c.add_paragraph(label); p.alignment=WD_ALIGN_PARAGRAPH.CENTER
     p=d.add_paragraph(); p.alignment=WD_ALIGN_PARAGRAPH.CENTER; p.paragraph_format.space_before=Pt(22); run(p,'____________________________\n',False,10,GRAY); run(p,data['nombre'],True,10,BLUE); run(p,'\nResponsable académico',False,9,GRAY)
     p=sec.footer.paragraphs[0]; border(p); run(p,'SISDA | '+data['folio']+'  ·  Página ',False,8,GRAY); field=OxmlElement('w:fldSimple'); field.set(qn('w:instr'),'PAGE'); p._p.append(field)
     b=BytesIO(); d.save(b); return b.getvalue()
 
 def pdf_report(data):
-    summary,rows,metrics,follow=content(data); b=BytesIO()
-    doc=SimpleDocTemplate(b,pagesize=letter,leftMargin=50,rightMargin=50,topMargin=55,bottomMargin=46)
-    # Helvetica is the portable PDF equivalent of Arial; no external fonts required.
-    def style(name,**kw): return ParagraphStyle(name,fontName='Helvetica',fontSize=10,leading=13,textColor=HexColor('#'+GRAY),spaceAfter=5,**kw)
-    body=style('body'); small=ParagraphStyle('small',parent=body,fontSize=9,leading=12,spaceAfter=0); head=ParagraphStyle('head',parent=small,fontName='Helvetica-Bold',textColor=white); heading=ParagraphStyle('heading',parent=body,fontName='Helvetica-Bold',fontSize=12,textColor=HexColor('#'+BLUE),spaceBefore=12,keepWithNext=True); big=ParagraphStyle('big',parent=body,fontName='Helvetica-Bold',fontSize=22,leading=26,textColor=HexColor('#'+BLUE)); center=ParagraphStyle('center',parent=body,alignment=1); num=ParagraphStyle('num',parent=center,fontName='Helvetica-Bold',fontSize=21,leading=25,textColor=HexColor('#'+BLUE))
+    b=BytesIO(); doc=SimpleDocTemplate(b,pagesize=letter,leftMargin=50,rightMargin=50,topMargin=55,bottomMargin=46)
+    body=ParagraphStyle('body',fontName='Helvetica',fontSize=10,leading=13,textColor=HexColor('#'+GRAY),spaceAfter=5)
+    small=ParagraphStyle('small',parent=body,fontSize=9,leading=12,spaceAfter=0,splitLongWords=True)
+    head=ParagraphStyle('head',parent=small,fontName='Helvetica-Bold',textColor=white)
+    heading=ParagraphStyle('heading',parent=body,fontName='Helvetica-Bold',fontSize=12,textColor=HexColor('#'+BLUE),spaceBefore=12,keepWithNext=True)
+    big=ParagraphStyle('big',parent=body,fontName='Helvetica-Bold',fontSize=22,leading=26,textColor=HexColor('#'+BLUE))
+    center=ParagraphStyle('center',parent=body,alignment=1); num=ParagraphStyle('num',parent=center,fontName='Helvetica-Bold',fontSize=20,leading=24,textColor=HexColor('#'+BLUE))
     def p(v,s=body): return Paragraph(escape(txt(v)).replace('\n','<br/>'),s)
-    story=[p(title(data),big),p(f"Periodo: {fecha(data['inicio'])} al {fecha(data['fin'])}"),p('Responsable: '+data['nombre']),p('Folio: '+data['folio'])]
+    story=[p('Informe integral de actividades académicas',big),p(f"Periodo: {fecha(data['inicio'])} al {fecha(data['fin'])}"),p('Responsable: '+data['nombre']),p('Folio: '+data['folio'])]
     if data.get('area'): story.append(p(data['area']))
-    story.extend([p('01. Síntesis ejecutiva',heading),p(summary),p('02. Actividades y resultados',heading)])
-    table=Table([[p(x,head) for x in ['Eje estratégico','Actividad desarrollada','Resultados y contribuciones']]]+[[p(x,small) for x in row] for row in rows or [['—','Sin actividades registradas','—']]],colWidths=[112,194,206],repeatRows=1,splitByRow=1,splitInRow=1)
-    table.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,0),HexColor('#'+BLUE)),('ROWBACKGROUNDS',(0,1),(-1,-1),[HexColor('#'+PALE),white]),('VALIGN',(0,0),(-1,-1),'TOP'),('TOPPADDING',(0,0),(-1,-1),8),('BOTTOMPADDING',(0,0),(-1,-1),8),('LINEBELOW',(0,0),(-1,-1),.35,HexColor('#'+LINE))])); story.append(table)
-    story.append(p('03. Indicadores del periodo',heading)); mt=Table([[[p(v,num),p(label,center)] for v,label in metrics]],colWidths=[512/3]*3); mt.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,-1),HexColor('#'+PALE)),('VALIGN',(0,0),(-1,-1),'TOP'),('TOPPADDING',(0,0),(-1,-1),8)])); story.append(mt)
-    story.append(p('04. Continuidad y seguimiento',heading)); story.extend(p(x) for x in follow or ['No se registraron actividades pendientes, suspendidas o en proceso.'])
+    for i,block in enumerate(report_sections(data),1):
+        story.append(p(f"{i:02d}. {block['title']}",heading))
+        if 'text' in block: story.extend(p(x) for x in block['text'])
+        elif 'rows' in block:
+            if not block['rows']: story.append(p('Sin registros asociados en el periodo.')); continue
+            t=Table([[p(x,head) for x in block['headers']]]+[[p(x,small) for x in row] for row in block['rows']],colWidths=[122,162,216],repeatRows=1,splitByRow=1,splitInRow=1)
+            t.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,0),HexColor('#'+BLUE)),('ROWBACKGROUNDS',(0,1),(-1,-1),[HexColor('#'+PALE),white]),('VALIGN',(0,0),(-1,-1),'TOP'),('TOPPADDING',(0,0),(-1,-1),7),('BOTTOMPADDING',(0,0),(-1,-1),7),('LINEBELOW',(0,0),(-1,-1),.35,HexColor('#'+LINE))])); story.append(t)
+        else:
+            m=block['metrics']; t=Table([[[p(v,num),p(label,center)] for v,label in m[j:j+3]] for j in range(0,len(m),3)],colWidths=[500/3]*3)
+            t.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,-1),HexColor('#'+PALE)),('VALIGN',(0,0),(-1,-1),'TOP'),('TOPPADDING',(0,0),(-1,-1),7)])); story.append(t)
     story.append(KeepTogether([Spacer(1,20),p('____________________________',center),p(data['nombre'],center),p('Responsable académico',center)]))
     def frame(c,d):
         c.setFillColor(HexColor('#'+BLUE)); c.setFont('Helvetica-Bold',12); c.drawString(50,760,'SISDA'); c.setFont('Helvetica',8); c.drawString(94,760,'Sistema Integral de Seguimiento y Desarrollo Académico'); c.setStrokeColor(HexColor('#'+BLUE)); c.line(50,751,562,751); c.line(50,36,562,36); c.drawString(50,24,'SISDA | '+data['folio']); c.drawRightString(562,24,f'Página {d.page}')
