@@ -127,29 +127,83 @@ def main():
         if evidence: st.dataframe([{'Evidencia':x['titulo'],'URL':x.get('url')} for x in evidence],hide_index=True,column_config={'URL':st.column_config.LinkColumn('URL')})
     elif page=='Reportes':
         st.title('Informes de actividades académicas')
+        st.caption('SISDA v1.2 · Generación bajo demanda e histórico opcional')
         c=st.columns(2); start=c[0].date_input('Fecha inicial',date.today()-timedelta(days=6)); end=c[1].date_input('Fecha final',date.today())
         kind=st.radio('Tipo de informe',['Ejecutivo','Detallado'],horizontal=True)
-        if start>end: st.warning('Revise el periodo.'); return
-        chosen=[dict(r,eje=names.get(r['eje_id'],''),proyecto=project_names.get(r.get('proyecto_id'),''),vinculacion=link_names.get(r.get('vinculacion_id'),''),evidencias=[x for x in evidence if x['actividad_id']==r['id']]) for r in acts if start.isoformat()<=r['fecha']<=end.isoformat()]
+        valid=start<=end
+        chosen=[dict(r,eje=names.get(r['eje_id'],''),proyecto=project_names.get(r.get('proyecto_id'),''),vinculacion=link_names.get(r.get('vinculacion_id'),''),evidencias=[x for x in evidence if x['actividad_id']==r['id']]) for r in acts if start.isoformat()<=r['fecha']<=end.isoformat()] if valid else []
         chosen.sort(key=lambda r:(r['eje'],r['fecha']))
+        if not valid: st.warning('Revise el periodo.')
         st.caption(f'{len(chosen)} actividades en el periodo')
         if chosen: st.dataframe([{'Eje':r['eje'],'Actividad':r['titulo'],'Resultado':r.get('resultados'),'Contribución':r.get('contribucion')} for r in chosen],hide_index=True,use_container_width=True)
-        else: st.info('No existen registros para este periodo.')
-        if not profile.get('nombre'): st.warning('Complete su nombre en Configuración antes de generar un informe.'); return
-        if st.button('Generar y guardar informe',disabled=not chosen):
+        elif valid: st.info('No existen registros para este periodo.')
+        if not profile.get('nombre'): st.warning('Complete su nombre en Configuración antes de generar un informe.')
+        if st.button('Generar informe',disabled=not chosen or not profile.get('nombre')):
             folio=f'SISDA-{end.year}-{uuid4().hex[:10].upper()}'
             data=dict(folio=folio,nombre=profile['nombre'],area=profile.get('area_academica') or '',inicio=start.isoformat(),fin=end.isoformat(),tipo=kind,actividades=chosen)
-            # Generate both outputs before saving snapshot.
-            word_report(data); pdf_report(data)
-            db.table('reportes').insert(dict(folio=folio,titulo='Informe de actividades académicas',fecha_inicio=start.isoformat(),fecha_fin=end.isoformat(),tipo_reporte=kind,formato='Word/PDF',contenido=data)).execute()
-            st.session_state.notice='Informe generado y guardado.'; st.rerun()
-        history=rows('reportes')
+            st.session_state.report_draft=dict(data=data,word=word_report(data),pdf=pdf_report(data),saved=False)
+        draft=st.session_state.get('report_draft')
+        if draft:
+            data=draft['data']
+            st.markdown('**Informe generado**')
+            st.caption(f"{data['folio']} · {data['inicio']} a {data['fin']} · {data['tipo']}")
+            if (data['inicio'],data['fin'],data['tipo'])!=(start.isoformat(),end.isoformat(),kind):
+                st.warning('El informe generado corresponde a una selección anterior. Genere otro para actualizarlo.')
+            c=st.columns(2)
+            c[0].download_button('Descargar Word',draft['word'],data['folio']+'.docx',mime='application/vnd.openxmlformats-officedocument.wordprocessingml.document',key='draft_word')
+            c[1].download_button('Descargar PDF',draft['pdf'],data['folio']+'.pdf',mime='application/pdf',key='draft_pdf')
+            if draft['saved']: st.success('Informe guardado en el histórico.')
+            else:
+                st.caption('Este informe permanece temporalmente en la sesión; no ocupa espacio permanente en Supabase.')
+                if st.button('Guardar en el histórico (opcional)'):
+                    db.table('reportes').insert(dict(folio=data['folio'],titulo='Informe de actividades académicas',fecha_inicio=data['inicio'],fecha_fin=data['fin'],tipo_reporte=data['tipo'],formato='Word/PDF',contenido=data)).execute()
+                    draft['saved']=True
+                    st.rerun()
+            if st.button('Descartar informe temporal'):
+                st.session_state.pop('report_draft',None); st.rerun()
+        st.divider()
         st.subheader('Histórico de informes')
-        if history:
-            idx=st.selectbox('Informe guardado',list(range(len(history))),format_func=lambda i:history[i]['folio']+' · '+history[i]['fecha_inicio']+' a '+history[i]['fecha_fin'])
-            data=history[idx]['contenido']
-            if data:
-                c=st.columns(2); c[0].download_button('Descargar Word',word_report(data),data['folio']+'.docx',mime='application/vnd.openxmlformats-officedocument.wordprocessingml.document'); c[1].download_button('Descargar PDF',pdf_report(data),data['folio']+'.pdf',mime='application/pdf')
+        # Fetch metadata only; retrieve the snapshot on demand for downloads.
+        history=[]
+        for offset in range(0,100000,500):
+            batch=db.table('reportes').select('id,folio,fecha_inicio,fecha_fin,tipo_reporte,fecha_generacion').order('fecha_generacion',desc=True).order('id').range(offset,offset+499).execute().data
+            history.extend(batch)
+            if len(batch)<500: break
+        else: raise RuntimeError('Se alcanzó el límite del histórico.')
+        if not history: st.info('No existen reportes guardados.')
+        else:
+            lookup={r['id']:r for r in history}
+            def report_label(i):
+                r=lookup[i]; return f"{r['folio']} · {r['fecha_inicio']} a {r['fecha_fin']} · {r.get('tipo_reporte') or ''}"
+            st.caption(f'{len(history)} informes guardados')
+            selected=st.selectbox('Informe guardado',list(lookup),format_func=report_label,key='history_report')
+            if st.button('Preparar descarga del informe guardado'):
+                result=db.table('reportes').select('contenido').eq('id',selected).execute().data
+                data=result[0]['contenido'] if result else None
+                if data: st.session_state.history_download=dict(id=selected,data=data,word=word_report(data),pdf=pdf_report(data))
+                else: st.warning('El informe no contiene una instantánea descargable.')
+            cached=st.session_state.get('history_download')
+            if cached and cached['id']==selected:
+                data=cached['data']; c=st.columns(2)
+                c[0].download_button('Descargar Word histórico',cached['word'],data['folio']+'.docx',mime='application/vnd.openxmlformats-officedocument.wordprocessingml.document',key='history_word')
+                c[1].download_button('Descargar PDF histórico',cached['pdf'],data['folio']+'.pdf',mime='application/pdf',key='history_pdf')
+            st.markdown('**Eliminar informes**')
+            with st.form('delete_reports'):
+                targets=st.multiselect('Seleccione uno o varios reportes',list(lookup),format_func=report_label)
+                confirmed=st.checkbox('Confirmo que deseo eliminar definitivamente los reportes seleccionados.')
+                if st.form_submit_button('Eliminar seleccionados'):
+                    if not targets or not confirmed: st.warning('Seleccione los reportes y confirme la eliminación.')
+                    else:
+                        deleted=[]
+                        for i in targets:
+                            response=db.table('reportes').delete().eq('id',i).eq('usuario_id',st.session_state.uid).execute()
+                            deleted.extend(r['id'] for r in (response.data or []))
+                        st.session_state.pop('history_download',None)
+                        # Discard the draft if its saved copy was among the deleted rows.
+                        if draft and any(lookup[i]['folio']==draft['data']['folio'] for i in targets if i in deleted):
+                            st.session_state.pop('report_draft',None)
+                        st.session_state.notice=f'{len(deleted)} reporte(s) eliminado(s) de {len(targets)} seleccionado(s). Las actividades originales no se modificaron.'
+                        st.rerun()
     else:
         st.title('Configuración del perfil académico')
         with st.form('profile'):
