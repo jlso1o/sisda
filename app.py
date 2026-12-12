@@ -90,7 +90,7 @@ def main():
     names={r['id']:r['nombre'] for r in ejes}; project_names={r['id']:r['nombre'] for r in projects}; link_names={r['id']:r['nombre'] for r in links}
     if page=='Inicio':
         st.title('Panel integral de seguimiento académico')
-        st.caption('SISDA v1.5 · Docencia, investigación, innovación y cooperación académica')
+        st.caption('SISDA v1.6 · Docencia, investigación, innovación y cooperación académica')
         today=datetime.now(ZoneInfo('America/Mexico_City')).date()
         period=st.selectbox('Periodo de seguimiento',['Semana actual','Mes actual','Año actual','Periodo personalizado'])
         if period=='Semana actual': start,end=today-timedelta(days=today.weekday()),today
@@ -131,10 +131,30 @@ def main():
                 st.dataframe([{'Vinculación':l['nombre'],'Ámbito':l.get('ambito') or '—','Estatus':'Activa' if l.get('activo') is True else 'Inactiva','En el periodo':'Sí' if l['id'] in {x['id'] for x in ll} else 'No'} for l in links],hide_index=True,use_container_width=True)
             else: st.info('No hay vinculaciones registradas.')
         st.divider()
-        st.subheader('Actividades por eje estratégico')
+        st.subheader('Gráficas de seguimiento académico')
+        import pandas as pd
+        from collections import Counter
+        st.caption('Todas las gráficas corresponden al periodo seleccionado. Los proyectos y vinculaciones no requieren actividades asociadas.')
+        def chart_counts(records, field, categories, title, fallback='Sin clasificar'):
+            st.markdown('**'+title+'**')
+            counts=Counter(str(field(r) or fallback).strip() or fallback for r in records)
+            labels=list(dict.fromkeys([*categories,*counts.keys()]))
+            if not labels: labels=[fallback]
+            data=pd.DataFrame({'Categoría':labels,'Registros':[counts.get(x,0) for x in labels]})
+            st.bar_chart(data,x='Categoría',y='Registros',horizontal=True,height=max(180,35*len(labels)+60))
+            if not records: st.caption('Sin registros para el periodo seleccionado.')
+        c1,c2=st.columns(2)
+        with c1:
+            chart_counts(a,lambda r:names.get(r.get('eje_id'),'Sin clasificar'),list(names.values()),'Actividades por eje estratégico')
+        with c2:
+            chart_counts(pp,lambda r:r.get('estatus'),['Pendiente','En proceso','Concluido','Suspendido'],'Proyectos por estatus','Sin estatus')
+        c3,c4=st.columns(2)
+        with c3:
+            chart_counts(ll,lambda r:'Activa' if r.get('activo') is True else ('Inactiva' if r.get('activo') is False else 'Sin estatus'),['Activa','Inactiva'],'Vinculaciones por estatus')
+        with c4:
+            chart_counts(ee,lambda r:r.get('tipo'),[],'Evidencias por tipo','Sin tipo')
+        st.caption('Los estatus reflejan el estado actual de los registros incluidos, no una reconstrucción histórica.')
         if a:
-            import pandas as pd
-            st.bar_chart(pd.Series([names.get(r['eje_id'],'Otro') for r in a]).value_counts())
             with st.expander('Consultar actividades del periodo'):
                 st.dataframe([{'Fecha':r['fecha'],'Actividad':r['titulo'],'Estatus':r['estatus']} for r in sorted(a,key=lambda x:x['fecha'],reverse=True)],hide_index=True,use_container_width=True)
         else: st.info('No hay actividades en el periodo seleccionado.')
